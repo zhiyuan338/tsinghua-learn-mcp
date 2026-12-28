@@ -1,0 +1,26 @@
+{
+  "name": "tsinghua-learn-mcp",
+  "version": "0.1.0",
+  "description": "清华大学网络学堂 MCP 服务（只读）：让 Claude Code、Codex 等 AI 查课程、作业、公告、课件和课表",
+  "keywords": ["mcp", "tsinghua", "learn", "网络学堂", "claude", "codex"],
+  "license": "MIT",
+  "author": "zhiyuan338",
+  "repository": { "type": "git", "url": "git+https://github.com/zhiyuan338/tsinghua-learn-mcp.git" },
+  "homepage": "https://github.com/zhiyuan338/tsinghua-learn-mcp#readme",
+  "type": "module",
+  "bin": { "tsinghua-learn-mcp": "src/cli.mjs" },
+  "files": ["src", "npm-shrinkwrap.json", "THIRD_PARTY_LICENSES.md"],
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test --test-timeout=60000",
+    "login": "node src/cli.mjs login"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@napi-rs/keyring": "^2.1.3",
+    "@robertying/thu-learn-lib": "^9.3.4",
+    "entities": "^9.0.0",
+    "playwright-core": "^1.66.1",
+    "zod": "^4.6.7"
+  }
+}

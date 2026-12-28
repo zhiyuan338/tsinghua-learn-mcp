@@ -1,0 +1,92 @@
+name: 跟踪 learnX 底层库
+# 每天检查一次。同一大版本内有更新：在三个系统上测试，通过后自动发布新版。
+# 测试不通过，或出了可能改接口的大版本：开 issue，由人处理。
+on:
+  schedule:
+    - cron: '17 22 * * *' # 北京时间 6:17
+  workflow_dispatch:
+concurrency: track
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      compatible: ${{ steps.status.outputs.compatible }}
+      breaking: ${{ steps.status.outputs.breaking }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - id: status
+        run: node scripts/lib.mjs status
+      - name: 在单独的分支上更新
+        if: steps.status.outputs.compatible != ''
+        env:
+          LIB_VERSION: ${{ steps.status.outputs.compatible }}
+        run: |
+          npm ci
+          npm update --ignore-scripts
+          npm install --ignore-scripts "@robertying/thu-learn-lib@^$LIB_VERSION"
+          node scripts/lib.mjs verify
+          npm version patch --no-git-tag-version
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "track/$LIB_VERSION"
+          git commit -am "更新 learnX 底层库到 $LIB_VERSION"
+          git push --force origin "track/$LIB_VERSION"
+  test:
+    needs: prepare
+    if: needs.prepare.outputs.compatible != ''
+    uses: ./.github/workflows/test.yml
+    with:
+      ref: track/${{ needs.prepare.outputs.compatible }}
+  publish:
+    needs: [prepare, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      LIB_VERSION: ${{ needs.prepare.outputs.compatible }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: |
+          git merge --ff-only "origin/track/$LIB_VERSION"
+          git push origin HEAD:main
+          scripts/release.sh "更新 learnX 底层库到 $LIB_VERSION。"
+          git push origin --delete "track/$LIB_VERSION"
+  notify:
+    needs: [prepare, test, publish]
+    if: always() && (failure() || needs.prepare.outputs.breaking != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      FAILED: ${{ contains(needs.*.result, 'failure') }}
+      COMPATIBLE: ${{ needs.prepare.outputs.compatible }}
+      BREAKING: ${{ needs.prepare.outputs.breaking }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - run: |
+          report() {
+            if [ -z "$(gh issue list --state open --limit 200 --json title --jq '.[].title' | grep -Fx "$1")" ]; then
+              gh issue create --title "$1" --body "$2"
+            fi
+          }
+          if [ "$FAILED" = true ]; then
+            report "自动更新 learnX 底层库失败：${COMPATIBLE:-检查阶段}" "新版没有发布，已安装的版本不受影响。运行记录：$RUN_URL"
+          fi
+          if [ -n "$BREAKING" ]; then
+            report "learnX 底层库出了大版本 $BREAKING" "接口可能有变化，需要人工适配。更新说明：https://github.com/robertying/thu-learn-lib/blob/main/CHANGELOG.md"
+          fi

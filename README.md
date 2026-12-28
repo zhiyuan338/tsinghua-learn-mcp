@@ -1,0 +1,83 @@
+# tsinghua-learn-mcp
+
+让 Claude Code、Codex 等 AI 读取清华大学[网络学堂](https://learn.tsinghua.edu.cn)：课程、作业、公告、课件、课表和考试。只读，不能交作业。
+
+An unofficial, read-only MCP server for Tsinghua University Web Learning.
+
+> 非官方项目，与清华大学、learnX 均无隶属关系。请只用于自己的账号，并遵守学校规定，不要传播课程资料。
+
+## 安装
+
+需要 [Node.js](https://nodejs.org) 22 以上，以及 Chrome 或 Edge。支持 macOS、Windows 和带桌面的 Linux。
+
+```bash
+npm install -g --ignore-scripts https://github.com/zhiyuan338/tsinghua-learn-mcp/releases/latest/download/tsinghua-learn-mcp.tgz
+```
+
+```bash
+tsinghua-learn-mcp setup
+```
+
+`setup` 会打开清华统一身份认证页面让你登录，然后注册到本机的 Claude Code 和 Codex。新开一个会话，问“我有哪些作业没交”即可。每台电脑都要各自安装和登录一次。
+
+其他客户端使用 `setup` 最后打印的配置。
+
+## 命令
+
+| 命令 | 作用 |
+|---|---|
+| `tsinghua-learn-mcp setup` | 登录并注册到 AI 客户端 |
+| `tsinghua-learn-mcp login` | 重新登录，例如改了密码之后 |
+| `tsinghua-learn-mcp logout` | 删除本机保存的登录信息 |
+| `tsinghua-learn-mcp update` | 更新到最新版 |
+
+## 工具
+
+| 工具 | 作用 |
+|---|---|
+| `learn_status` | 检查登录状态和有没有新版本 |
+| `list_semesters`、`list_courses` | 学期、课程 |
+| `list_homework`、`get_homework` | 作业列表、说明、提交和成绩 |
+| `list_notices`、`get_notice` | 公告列表和全文 |
+| `list_files` | 课件列表 |
+| `download` | 下载课件和附件，默认存到 `~/Downloads/网络学堂` |
+| `get_schedule` | 课表和考试安排 |
+
+下载课件或公告附件会把它们标为已读。
+
+## 登录信息怎么处理
+
+- 你在清华官方页面输入账号密码，本程序会读取并存进系统凭据库（macOS 钥匙串、Windows 凭据管理器、Linux Secret Service），用于自动续期。不写入文件，也不发给 AI。
+- 密码加密后只发往 `id.tsinghua.edu.cn`。程序另外只访问网络学堂、教务日历，校外查课表时经过 WebVPN；检查更新时访问 GitHub。
+- 本机会登记为受信任设备，占用一个名额，可在 [id.tsinghua.edu.cn](https://id.tsinghua.edu.cn) 删除。
+- 密码被拒绝，或设备不再受信任时，不会自动重试，以免账号被锁。
+- AI 读到的课程内容会发送给对应的模型厂商。
+
+## 学校改版了怎么办
+
+与网络学堂通信的部分全部来自 [learnX](https://github.com/robertying/learnX) 的 [@robertying/thu-learn-lib](https://github.com/robertying/thu-learn-lib)。本仓库每天检查一次它的新版本：
+
+- **普通更新**：核对新版确由官方仓库构建，在三个系统上测试，通过后自动发布。你运行 `tsinghua-learn-mcp update` 即可。
+- **大版本更新，或测试不通过**：自动开 issue，适配后再发布。
+
+所以修复速度取决于 learnX 何时跟进。自动测试使用模拟数据，没有真实账号，只能发现接口用法的变化，不能提前发现学校改版。
+
+## 环境变量
+
+| 变量 | 作用 |
+|---|---|
+| `THU_LEARN_DIR` | 下载目录 |
+| `THU_LEARN_BROWSER` | 登录用的 Chromium 类浏览器程序路径 |
+
+## 开发
+
+```bash
+npm ci
+npm test
+```
+
+测试不联网，也不读取真实登录信息。发布新版：修改 `package.json` 的版本号并推送，再手动运行“发布”工作流。
+
+## 许可证
+
+[MIT](LICENSE)。其中 `src/sso-inject.mjs` 改写自 learnX，适用 learnX 的许可证，它对清华信息化技术中心人员和清华下属机构资助的项目有额外限制，见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
