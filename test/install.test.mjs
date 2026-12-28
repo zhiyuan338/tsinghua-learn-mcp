@@ -1,7 +1,8 @@
 // 安装、更新和跟踪底层库的逻辑。不联网，不碰真实凭据库。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkProvenance, plan } from '../scripts/lib.mjs';
+import { readFileSync } from 'node:fs';
+import { checkProvenance, LIB, plan, updateArgs } from '../scripts/lib.mjs';
 import { deviceName } from '../src/login.mjs';
 import { registration, stableNode } from '../src/setup.mjs';
 import { createStore } from '../src/store.mjs';
@@ -61,6 +62,13 @@ test('同一大版本自动更新，大版本只提醒，忽略预发布版', ()
     current: '9.3.4', compatible: '9.10.0', breaking: '10.1.0',
   });
   assert.deepEqual(plan('9.3.4', ['9.3.4']), { current: '9.3.4', compatible: '', breaking: '' });
+});
+
+test('直接依赖都写死版本，更新时底层库用指定版本、其余在兼容范围内升级', () => {
+  const { dependencies } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  for (const [name, range] of Object.entries(dependencies)) assert.match(range, /^\d+\.\d+\.\d+$/, name);
+  assert.deepEqual(updateArgs({ zod: '4.1.0', [LIB]: '9.3.4' }, '9.4.0'), ['zod@^4.1.0', `${LIB}@9.4.0`]);
+  assert.throws(() => updateArgs({}, '9.4.0; rm'), /版本号不对/);
 });
 
 test('来源不是 learnX 官方仓库，或包内容对不上时拒绝更新', () => {

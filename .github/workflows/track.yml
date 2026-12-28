@@ -30,8 +30,7 @@ jobs:
           LIB_VERSION: ${{ steps.status.outputs.compatible }}
         run: |
           npm ci
-          npm update --ignore-scripts
-          npm install --ignore-scripts "@robertying/thu-learn-lib@^$LIB_VERSION"
+          node scripts/lib.mjs update "$LIB_VERSION"
           node scripts/lib.mjs verify
           npm version patch --no-git-tag-version
           git config user.name 'github-actions[bot]'

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 核对所有依赖的 npm 签名，以及 learnX 库的构建来源。
-# npm 偶尔会因取证明失败而误报无效，所以最多试三次；真被篡改的包每次都通不过。
+# npm 偶尔会误报证明无效（原因未明），所以最多试三次；真被篡改的包每次都通不过。
 set -euo pipefail
 for attempt in 1 2 3; do
   if npm audit signatures; then

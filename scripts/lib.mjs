@@ -1,6 +1,8 @@
 // 跟踪 learnX 底层库，供 GitHub Actions 使用。
 //   node scripts/lib.mjs status   比较当前版本与 npm 上的版本
+//   node scripts/lib.mjs update <版本>   把底层库升到指定版本，其他直接依赖升到兼容的最新版
 //   node scripts/lib.mjs verify   核对已锁定的版本确实由 learnX 作者的官方仓库构建
+import { spawnSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -20,6 +22,12 @@ export function plan(current, versions) {
   const compatible = newer.filter((v) => major(v) === major(current)).at(-1) ?? '';
   const breaking = newer.filter((v) => major(v) !== major(current)).at(-1) ?? '';
   return { current, compatible, breaking };
+}
+
+/** package.json 写死版本，因为用户从网址安装时 npm 不看锁文件 */
+export function updateArgs(dependencies, target) {
+  if (!STABLE.test(target)) throw new Error(`版本号不对：${target}`);
+  return Object.entries(dependencies).map(([name, version]) => (name === LIB ? `${name}@${target}` : `${name}@^${version}`));
 }
 
 /** 来源证明必须指向官方仓库，且对应的正是锁文件里的那个包 */
@@ -46,7 +54,7 @@ async function getJson(url, tries = 3) {
 }
 
 const locked = () => {
-  const lock = JSON.parse(readFileSync(new URL('../npm-shrinkwrap.json', import.meta.url), 'utf8'));
+  const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
   const { version, integrity } = lock.packages[`node_modules/${LIB}`];
   return { version, integrity };
 };
@@ -60,12 +68,16 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(result);
     const output = Object.entries(result).map(([k, v]) => `${k}=${v}\n`).join('');
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, output);
+  } else if (process.argv[2] === 'update') {
+    const { dependencies } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    const args = ['install', '--save-exact', '--ignore-scripts', ...updateArgs(dependencies, process.argv[3] ?? '')];
+    process.exitCode = spawnSync('npm', args, { stdio: 'inherit' }).status ?? 1;
   } else if (process.argv[2] === 'verify') {
     const { attestations } = await getJson(`https://registry.npmjs.org/-/npm/v1/attestations/${encoded}@${lib.version}`);
     checkProvenance(attestations, lib);
     console.log(`${LIB}@${lib.version} 确由 ${SOURCE} 构建。`);
   } else {
-    console.error('用法：node scripts/lib.mjs status|verify');
+    console.error('用法：node scripts/lib.mjs status|update <版本>|verify');
     process.exitCode = 1;
   }
 }

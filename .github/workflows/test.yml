@@ -40,5 +40,5 @@ jobs:
         run: |
           npm pack --silent
           npm install --global --ignore-scripts ./tsinghua-learn-mcp-*.tgz
-          tsinghua-learn-mcp version
+          tsinghua-learn-mcp version | grep -F "底层库 $(node -p "require('./package.json').dependencies['@robertying/thu-learn-lib']")）"
         shell: bash
