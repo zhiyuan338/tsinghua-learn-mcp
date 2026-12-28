@@ -30,7 +30,7 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm ci
       - name: 核对依赖签名和 learnX 库的来源
-        run: npm audit signatures && node scripts/lib.mjs verify
+        run: scripts/verify.sh
         shell: bash
       - run: npm test
       - name: 真实凭据库读写

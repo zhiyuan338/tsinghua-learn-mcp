@@ -33,11 +33,17 @@ export function checkProvenance(attestations, { version, integrity }) {
   if (!statement.subject?.some((s) => s.digest?.sha512 === sha512)) throw new Error(`${LIB}@${version} 的来源证明与锁定的包不一致`);
 }
 
-const getJson = async (url) => {
-  const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-  if (!res.ok) throw new Error(`${url}：HTTP ${res.status}`);
-  return res.json();
-};
+async function getJson(url, tries = 3) {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+    if (!res.ok) throw new Error(`${url}：HTTP ${res.status}`);
+    return await res.json();
+  } catch (e) {
+    if (tries <= 1) throw e;
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    return getJson(url, tries - 1);
+  }
+}
 
 const locked = () => {
   const lock = JSON.parse(readFileSync(new URL('../npm-shrinkwrap.json', import.meta.url), 'utf8'));
