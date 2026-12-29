@@ -1,7 +1,7 @@
 {
   "name": "tsinghua-learn-mcp",
-  "version": "0.1.2",
-  "description": "清华大学网络学堂 MCP 服务（只读）：让 Claude Code、Codex 等 AI 查课程、作业、公告、课件和课表",
+  "version": "0.2.0",
+  "description": "清华大学网络学堂 MCP 服务：让 Claude Code、Codex 等 AI 查课程、作业、公告、课件和课表，并在确认后交作业",
   "keywords": [
     "mcp",
     "tsinghua",

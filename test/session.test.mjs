@@ -34,6 +34,10 @@ beforeEach(() => {
       return html('ok', { 'set-cookie': `JSESSIONID=${server.valid}; Path=/` });
     }
     if (!server.valid || !cookie.includes(`JSESSIONID=${server.valid}`)) return html('', {}, 403);
+    if (url.pathname.endsWith('/tjzy')) {
+      server.form = init.body;
+      return html('{"result":"success"}', { 'content-type': 'application/json' });
+    }
     return html(`<a href="/x?a=1&_csrf=token-${server.valid}">x</a><a class="user-log">测试同学</a>`);
   };
 });
@@ -59,6 +63,14 @@ test('并发请求只登录一次，会话存下后新进程不再登录，过�
   await next.use(twice);
   assert.equal(server.logins, 2);
   assert.equal(store.data.session.csrf, 'token-S2');
+});
+
+test('真库按网页的表单格式提交作业', async () => {
+  const attachment = { filename: '作业1.pdf', content: new Blob(['内容']) };
+  await createClient({ store: makeStore() }).use((h) => h.submitHomework('X1', { content: '<p>a</p>', attachment }));
+  assert.deepEqual(['xszyid', 'zynr', 'isDeleted'].map((k) => server.form.get(k)), ['X1', '<p>a</p>', '0']);
+  assert.equal(server.form.get('fileupload').name, '作业1.pdf');
+  assert.equal(await server.form.get('fileupload').text(), '内容');
 });
 
 test('密码只以密文发往统一认证，且只访问清华两个站点', async () => {

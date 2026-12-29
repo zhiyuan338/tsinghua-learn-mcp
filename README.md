@@ -1,8 +1,8 @@
 # tsinghua-learn-mcp
 
-让 Claude Code、Codex 等 AI 读取清华大学[网络学堂](https://learn.tsinghua.edu.cn)：课程、作业、公告、课件、课表和考试。只读，不能交作业。
+让 Claude Code、Codex 等 AI 读取清华大学[网络学堂](https://learn.tsinghua.edu.cn)：课程、作业、公告、课件、课表和考试，也能在你确认后交作业。
 
-An unofficial, read-only MCP server for Tsinghua University Web Learning.
+An unofficial MCP server for Tsinghua University Web Learning.
 
 > 非官方项目，与清华大学、learnX 均无隶属关系。请只用于自己的账号，并遵守学校规定，不要传播课程资料。
 
@@ -38,12 +38,23 @@ tsinghua-learn-mcp setup
 | `learn_status` | 检查登录状态和有没有新版本 |
 | `list_semesters`、`list_courses` | 学期、课程 |
 | `list_homework`、`get_homework` | 作业列表、说明、提交和成绩 |
+| `preview_submission`、`submit_homework` | 预览、提交作业 |
 | `list_notices`、`get_notice` | 公告列表和全文 |
 | `list_files` | 课件列表 |
 | `download` | 下载课件和附件，默认存到 `~/Downloads/网络学堂` |
 | `get_schedule` | 课表和考试安排 |
 
 下载课件或公告附件会把它们标为已读。
+
+### 交作业
+
+分两步：先预览，列出要交的文件、文字和会被替换的内容；再由 AI 在对话里问你，你选择提交后才会交。预览后文件或已交内容有变化，就不会提交。
+
+这一步靠 AI 遵守规则。想让客户端每次都强制询问，不要把 `submit_homework` 设为“始终允许”；Claude Code 还可以在 `~/.claude/settings.json` 的 `permissions.ask` 里加入 `mcp__thu-learn__submit_homework`。
+
+- 每次只能带一个附件，多个文件请先打包。
+- 重交会覆盖上次的内容，不能撤回；小组作业会替全组提交。
+- 线下提交和已截止的作业不能交。重要作业交完请到网页上看一眼。
 
 ## 登录信息怎么处理
 

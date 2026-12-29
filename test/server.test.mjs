@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -14,6 +14,7 @@ const hw = (id, title, hours, extra = {}) => ({ id, title, deadline: inHours(hou
 
 const calls = { constructed: 0, logins: 0 };
 let failWith = null;
+const site = { sent: [], done: {}, error: null }; // 模拟网络学堂上已交的内容
 
 class FakeHelper {
   #csrf = '';
@@ -47,11 +48,20 @@ class FakeHelper {
   async getHomeworkList(id) {
     if (id === 'c3') throw { reason: FailReason.INVALID_RESPONSE };
     return id === 'c1'
-      ? [hw('h1', '晚交的', 72), hw('h2', '快到期', 5), hw('h3', '过期', -5), hw('h4', '可补交', -5, { lateSubmissionDeadline: inHours(20) })]
+      ? [hw('h1', '晚交的', 72, site.done.h1 && { submitted: true, submitTime: site.done.h1.time }), hw('h7', '线下', 9, { submissionType: 0 }), hw('h2', '快到期', 5), hw('h3', '过期', -5), hw('h4', '可补交', -5, { lateSubmissionDeadline: inHours(20) })]
       : [hw('h5', '已交', 9, { submitted: true }), hw('h6', '已批', -9, { submitted: true, graded: true, grade: 95 })];
   }
-  async getHomeworkDetail() {
-    return { description: '<p>第一题&nbsp;证明 a&lt;b</p>', attachment: { name: '../题目.txt', size: '1K', downloadUrl: 'u' } };
+  async submitHomework(id, options) {
+    if (site.error) throw site.error;
+    site.sent.push({ id, ...options });
+    const old = site.done[id];
+    if (site.ignore) return;
+    site.done[id] = { time: inHours(site.sent.length / 3600), content: options.content, file: options.attachment?.filename ?? old?.file };
+  }
+  async getHomeworkDetail({ id }) {
+    await site.hold?.();
+    const mine = site.done[id];
+    return { submittedContent: mine?.content, submittedAttachment: mine?.file && { name: mine.file, size: '1K' }, description: '<p>第一题&nbsp;证明 a&lt;b</p>', attachment: { name: '../题目.txt', size: '1K', downloadUrl: 'u' } };
   }
   async getNotificationList(id) {
     return id === 'c1' ? [{ id: 'n1', title: '停课', content: '<p>下周<b>停课</b></p>', hasRead: false, publishTime: inHours(-1), publisher: '甲' }] : [];
@@ -93,22 +103,23 @@ after(() => rm(dir, { recursive: true, force: true }));
 
 test('底层库仍提供用到的全部方法', () => {
   const used = ['getCSRFToken', 'setCSRFToken', 'getUserInfo', 'getCurrentSemester', 'getSemesterIdList', 'getCourseList', 'getHomeworkList',
-    'getHomeworkDetail', 'getNotificationList', 'getNotificationAttachment', 'getFileList', 'getCalendar', 'download'];
+    'getHomeworkDetail', 'getNotificationList', 'getNotificationAttachment', 'getFileList', 'getCalendar', 'download', 'submitHomework'];
   for (const name of used) assert.equal(typeof Learn2018Helper.prototype[name], 'function', name);
 });
 
-test('只暴露读取和下载工具', async () => {
+test('除下载和交作业外都是只读工具', async () => {
   const { mcp } = await connect();
   const { tools } = await mcp.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), ['download', 'get_homework', 'get_notice', 'get_schedule', 'learn_status',
-    'list_courses', 'list_files', 'list_homework', 'list_notices', 'list_semesters']);
-  for (const t of tools) assert.equal(t.annotations.readOnlyHint, t.name !== 'download');
+    'list_courses', 'list_files', 'list_homework', 'list_notices', 'list_semesters', 'preview_submission', 'submit_homework']);
+  for (const t of tools) assert.equal(t.annotations.readOnlyHint, !['download', 'submit_homework'].includes(t.name));
+  assert.equal(tools.find((t) => t.name === 'submit_homework').annotations.destructiveHint, true);
 });
 
 test('作业按状态筛选、按截止时间排序，个别课程失败不影响其余', async () => {
   const { call } = await connect();
   const { data } = await call('list_homework');
-  assert.deepEqual(data.items.map((h) => h.id), ['h4', 'h2', 'h1']);
+  assert.deepEqual(data.items.map((h) => h.id), ['h4', 'h2', 'h7', 'h1']);
   assert.deepEqual(data.failedCourses, ['坏掉的课']);
   assert.deepEqual((await call('list_homework', { state: 'overdue' })).data.items.map((h) => h.id), ['h3']);
   assert.equal((await call('list_homework', { state: 'graded', course: '统计' })).data.items[0].grade, 95);
@@ -135,6 +146,82 @@ test('下载留在目标目录内，重复下载不产生副本，也不留临�
   const second = (await call('download', { kind: 'homework', id: 'h1' })).data.files[0];
   assert.deepEqual([second.path, second.saved], [first.path, false]);
   assert.equal((await readdir(join(dir, '抽象代数', '作业', '晚交的'))).length, 1);
+});
+
+test('交作业：预览不提交，确认码只能用一次，重交时保留没改的文字', async () => {
+  Object.assign(site, { sent: [], done: {}, error: null });
+  const { call } = await connect();
+  const file = join(dir, '作业1.pdf');
+  await writeFile(file, 'v1');
+  const preview = (await call('preview_submission', { id: 'h1', file, text: 'a<b' })).data;
+  assert.equal(site.sent.length, 0);
+  assert.ok(preview.confirm.includes('抽象代数｜晚交的｜作业1.pdf'));
+  assert.ok((await call('submit_homework', { confirm: '随便写的' })).isError);
+  const done = await call('submit_homework', { confirm: preview.confirm });
+  assert.deepEqual([done.data.verified, done.data.file], [true, '作业1.pdf']);
+  assert.equal(site.sent[0].content, '<p>a&lt;b</p>');
+  assert.equal(await site.sent[0].attachment.content.text(), 'v1');
+  assert.ok((await call('submit_homework', { confirm: preview.confirm })).isError);
+  assert.equal(site.sent.length, 1);
+
+  const again = (await call('preview_submission', { id: 'h1', file })).data;
+  assert.ok(again.warnings.some((w) => w.includes('覆盖')) && again.current.file === '作业1.pdf');
+  await call('submit_homework', { confirm: again.confirm });
+  assert.equal(site.sent[1].content, '<p>a&lt;b</p>');
+
+  assert.match((await call('preview_submission', { id: 'h1', text: '只改文字' })).data.willSend.file, /保留 作业1\.pdf/);
+  site.ignore = true; // 学校说成功，其实没存下
+  const lost = (await call('submit_homework', { confirm: (await call('preview_submission', { id: 'h1', file })).data.confirm })).data;
+  site.ignore = false;
+  assert.ok(!lost.verified && lost.note.includes('网页上确认'));
+});
+
+test('交作业：提交前取消操作就不再提交', async () => {
+  Object.assign(site, { sent: [], done: {}, error: null });
+  const { mcp, call } = await connect();
+  const { confirm } = (await call('preview_submission', { id: 'h1', text: '答案' })).data;
+  let release;
+  const held = new Promise((reached) => {
+    site.hold = () => new Promise((r) => { release = r; reached(); });
+  });
+  const stop = new AbortController();
+  const pending = mcp.callTool({ name: 'submit_homework', arguments: { confirm } }, undefined, { signal: stop.signal });
+  await held;
+  site.hold = null;
+  stop.abort();
+  await assert.rejects(pending);
+  release();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(site.sent.length, 0);
+});
+
+test('交作业：文件变了、线下、过期、没有内容时都不提交', async () => {
+  Object.assign(site, { sent: [], done: {}, error: null });
+  const { call } = await connect();
+  const file = join(dir, '作业2.pdf');
+  await writeFile(file, 'v1');
+  const { confirm } = (await call('preview_submission', { id: 'h1', file })).data;
+  await writeFile(file, 'v2');
+  assert.match((await call('submit_homework', { confirm })).text, /有变化/);
+  for (const [args, why] of [[{ id: 'h7', file }, /线下/], [{ id: 'h3', file }, /截止/], [{ id: 'h1' }, /没有要交/], [{ id: 'h1', text: ' ' }, /没有要交/],
+    [{ id: 'h1', file: '作业2.pdf' }, /完整路径/], [{ id: 'h1', file: join(dir, '没有.pdf') }, /找不到/]]) {
+    assert.match((await call('preview_submission', args)).text, why);
+  }
+  assert.equal(site.sent.length, 0);
+});
+
+test('交作业：预览要求先在对话里问用户；出错时说明是否交上', async () => {
+  Object.assign(site, { sent: [], done: {}, error: null });
+  const { mcp, call } = await connect();
+  assert.match(mcp.getInstructions(), /在对话里问一次是否提交/);
+  const preview = async () => (await call('preview_submission', { id: 'h1', text: '答案' })).data;
+  assert.match((await preview()).next, /还没有提交.*在对话里问/);
+  site.error = { reason: FailReason.OPERATION_FAILED, extra: { msg: '已截止' } };
+  assert.match((await call('submit_homework', { confirm: (await preview()).confirm })).text, /没有接受.*已截止/);
+  site.error = { reason: FailReason.REQUEST_TIMEOUT };
+  assert.match((await call('submit_homework', { confirm: (await preview()).confirm })).text, /不确定/);
+  site.error = null;
+  assert.equal((await call('submit_homework', { confirm: (await preview()).confirm })).data.verified, true);
 });
 
 test('课表省略身份时先查本科再查研究生', async () => {
