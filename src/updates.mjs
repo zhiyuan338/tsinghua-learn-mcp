@@ -32,8 +32,8 @@ const KINDS = {
     }),
     changes: (a, b) =>
       [
-        a.deadline !== b.deadline && { change: '截止时间变更', from: a.deadline },
-        a.late !== b.late && { change: '补交截止变更', from: a.late ?? '不收补交' },
+        a.deadline !== b.deadline && { change: '截止时间变更', from: a.deadline, to: b.deadline },
+        a.late !== b.late && { change: '补交截止变更', from: a.late ?? '不收补交', to: b.late ?? '不收补交' },
         !a.graded && b.graded && { change: '已批改' },
         a.graded && b.graded && a.v !== b.v && { change: '成绩或评语有修改' },
         !a.group && b.group && { change: '小组作业已提交' },
@@ -66,6 +66,18 @@ export function diff(state, lists, now) {
   }
   const events = [...(state?.events ?? []), ...baseline, ...fresh].filter((e) => now - e.at < KEEP_MS);
   return { state: { checkedAt: now, seen, events }, fresh: new Set(fresh) };
+}
+
+/** 新变化排在前面。翻页复用同一次查询的结果，不再次读取课程或移动对比基线。 */
+export function updatePage({ id, rows, meta }, offset, limit) {
+  const items = rows.slice(offset, offset + limit);
+  const next = offset + items.length;
+  return {
+    ...meta, total: rows.length, items,
+    newOnPage: items.filter((row) => row.isNew).length,
+    newRemaining: Math.max(0, meta.newCount - next),
+    nextCursor: next < rows.length ? `${id}.${next}` : undefined,
+  };
 }
 
 /** 换学期后去掉旧课程的记录 */

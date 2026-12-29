@@ -1,11 +1,13 @@
 // 安装、更新和跟踪底层库的逻辑。不联网，不碰真实凭据库。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { checkProvenance, LIB, plan, updateArgs } from '../scripts/lib.mjs';
-import { deviceName } from '../src/login.mjs';
+import { deviceName, logout } from '../src/login.mjs';
 import { registration, stableNode } from '../src/setup.mjs';
-import { createStore } from '../src/store.mjs';
+import { createStore, withStoreLock } from '../src/store.mjs';
 import { isNewer, latestVersion } from '../src/version.mjs';
 
 function fakeKeyring(limit) {
@@ -22,6 +24,21 @@ function fakeKeyring(limit) {
   return { items, KeyringEntry };
 }
 
+test('写入出错会释放登录锁，也能恢复被中断的旧锁', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'thu-lock-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lock = join(dir, 'write.lock');
+  assert.throws(() => withStoreLock(lock, () => {
+    assert.ok(existsSync(lock));
+    throw new Error('写入失败');
+  }), /写入失败/);
+  assert.ok(!existsSync(lock));
+  mkdirSync(lock);
+  utimesSync(lock, 1, 1);
+  assert.equal(withStoreLock(lock, () => 42), 42);
+  assert.ok(!existsSync(lock));
+});
+
 test('Windows 上过长的会话分段保存，改写和清除后不留残余', () => {
   const { items, KeyringEntry } = fakeKeyring(1280);
   const store = createStore({ partLength: 1000, KeyringEntry });
@@ -35,6 +52,47 @@ test('Windows 上过长的会话分段保存，改写和清除后不留残余', 
   assert.equal(store.clear(), true);
   assert.equal(items.size, 0);
   assert.equal(store.loadLogin(), null);
+});
+
+test('Windows 分段保存中断时清除新片段，保留旧值；新旧版本都可退出清理', () => {
+  const { items, KeyringEntry } = fakeKeyring(1280);
+  class Failing extends KeyringEntry {
+    setPassword(value) {
+      if (this.key.endsWith('.2')) throw new Error('第三段失败');
+      super.setPassword(value);
+    }
+  }
+  const store = createStore({ service: 'mock', partLength: 100, KeyringEntry: Failing });
+  const fail = () => assert.throws(() => store.saveSession({ jar: 'x'.repeat(300) }), /第三段失败/);
+  fail();
+  assert.equal(items.size, 0);
+  const previous = { jar: 'y'.repeat(150) };
+  store.saveSession(previous);
+  const snapshot = new Map(items);
+  fail();
+  assert.deepEqual(items, snapshot);
+  assert.deepEqual(store.loadSession(), previous);
+  // 模拟进程被中断，留下日志和一个还没写完的批次。
+  items.set('mock/session.pending', items.get('mock/session') + '\nparts:3:abc');
+  items.set('mock/session.abc.0', 'unfinished');
+  store.clear();
+  assert.equal(items.size, 0);
+  items.set('mock/session', 'parts:2');
+  items.set('mock/session.0', '{"jar":');
+  items.set('mock/session.1', '"old"}');
+  assert.deepEqual(store.loadSession(), { jar: 'old' });
+  items.delete('mock/session');
+  store.clear();
+  assert.equal(items.size, 0);
+});
+
+test('退出时凭据和对比记录独立清理，任一处出错都不会跳过另一处', () => {
+  for (const failed of ['凭据', '记录']) {
+    const called = [];
+    const clear = (name) => () => { called.push(name); if (name === failed) throw new Error(name); };
+    assert.throws(() => logout({ locked: (fn) => fn(), clear: clear('凭据') }, { clear: clear('记录') }), new RegExp(failed));
+    assert.deepEqual(called, ['凭据', '记录']);
+  }
 });
 
 test('设备名不超过统一认证的 50 字符上限', () => {

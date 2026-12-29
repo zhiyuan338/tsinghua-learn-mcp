@@ -2,20 +2,23 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
+import { after, before, beforeEach, test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { FailReason, Learn2018Helper, sendDownload } from '@robertying/thu-learn-lib';
 import { createClient } from '../src/client.mjs';
-import { createServer, htmlToText, safeName } from '../src/server.mjs';
+import { createServer, downloadTo, htmlToText, safeName } from '../src/server.mjs';
+import { TemporaryStore } from '../src/temporary.mjs';
 import { updatesFile } from '../src/updates.mjs';
 
-const inHours = (h) => new Date(Date.now() + h * 3_600_000).toISOString();
+const baseTime = Date.now();
+const inHours = (h) => new Date(baseTime + h * 3_600_000).toISOString();
 const hw = (id, title, hours, extra = {}) => ({ id, title, deadline: inHours(hours), submitted: false, graded: false, submissionType: 2, ...extra });
 
 const calls = { constructed: 0, logins: 0 };
 let failWith = null;
-const site = { sent: [], done: {}, error: null }; // 模拟网络学堂上已交的内容
+let site; // 模拟网络学堂上已交的内容
+beforeEach(() => { site = { sent: [], done: {}, error: null, h1: {} }; });
 
 class FakeHelper {
   #csrf = '';
@@ -47,9 +50,11 @@ class FakeHelper {
     ];
   }
   async getHomeworkList(id) {
+    if (id === 'c2' && site.authError) throw { reason: site.authError };
     if (id === 'c3') throw { reason: FailReason.INVALID_RESPONSE };
     return id === 'c1'
-      ? [hw('h1', '晚交的', 72, site.done.h1 && { submitted: true, submitTime: site.done.h1.time }), hw('h7', '线下', 9, { submissionType: 0 }), hw('h2', '快到期', 5), hw('h3', '过期', -5), hw('h4', '可补交', -5, { lateSubmissionDeadline: inHours(20) })]
+      ? [hw('h1', '晚交的', 72, { ...site.h1, ...(site.done.h1 && { submitted: true, submitTime: site.done.h1.time }) }),
+         hw('h7', '线下', 9, { submissionType: 0 }), hw('h2', '快到期', 5), hw('h3', '过期', -5), hw('h4', '可补交', -5, { lateSubmissionDeadline: inHours(20) })]
       : [hw('h5', '已交', 9, { submitted: true }), hw('h6', '已批', -9, { submitted: true, graded: true, grade: 95 })];
   }
   async submitHomework(id, options) {
@@ -57,17 +62,24 @@ class FakeHelper {
     site.sent.push({ id, ...options });
     const old = site.done[id];
     if (site.ignore) return;
-    site.done[id] = { time: inHours(site.sent.length / 3600), content: options.content, file: options.attachment?.filename ?? old?.file };
+    const attachment = options.attachment;
+    site.done[id] = {
+      time: inHours(site.sent.length / 3600), content: options.content, file: attachment?.filename ?? old?.file,
+      fileId: attachment ? `new-${site.sent.length}` : old?.fileId,
+      size: attachment ? `${attachment.content.size}B` : old?.size,
+      ...site.readBack,
+    };
+    if (site.rejectReadBack) site.authError = FailReason.BAD_CREDENTIAL;
   }
   async getHomeworkDetail({ id }) {
     await site.hold?.();
     const mine = site.done[id];
-    return { submittedContent: mine?.content, submittedAttachment: mine?.file && { name: mine.file, size: '1K' }, description: '<p>第一题&nbsp;证明 a&lt;b</p>', attachment: { name: '../题目.txt', size: '1K', downloadUrl: 'u' } };
+    return { submittedContent: mine?.content, submittedAttachment: mine?.file && { name: mine.file, size: mine.size, id: mine.fileId }, description: '<p>第一题&nbsp;证明 a&lt;b</p>', attachment: { name: '../题目.txt', size: '1K', downloadUrl: 'u' } };
   }
   async getNotificationList(id) {
     return id === 'c1' ? [{ id: 'n1', title: '停课', content: '<p>下周<b>停课</b></p>', hasRead: false, publishTime: inHours(-1), publisher: '甲' }] : [];
   }
-  async getFileList() { return []; }
+  async getFileList() { site.readFiles = true; return []; }
   async getCalendar(start, end, { graduate }) { return { events: graduate ? [{ courseName: '讨论班', start: '2026-12-30T09:50:00+08:00', end: '2026-12-30T11:25:00+08:00' }] : [], failedRanges: [] }; }
   download(url, transport) { return sendDownload(transport, { url: 'data:text/plain,hello', headers: {} }); }
 }
@@ -108,12 +120,13 @@ test('底层库仍提供用到的全部方法', () => {
   for (const name of used) assert.equal(typeof Learn2018Helper.prototype[name], 'function', name);
 });
 
-test('除下载和交作业外都是只读工具', async () => {
+test('下载、取消预览和正式提交的工具标记', async () => {
   const { mcp } = await connect();
   const { tools } = await mcp.listTools();
-  assert.deepEqual(tools.map((t) => t.name).sort(), ['download', 'get_homework', 'get_notice', 'get_schedule', 'learn_status',
+  assert.deepEqual(tools.map((t) => t.name).sort(), ['cancel_submission', 'download', 'get_homework', 'get_notice', 'get_schedule', 'learn_status',
     'list_courses', 'list_files', 'list_homework', 'list_notices', 'list_semesters', 'list_updates', 'preview_submission', 'search', 'submit_homework']);
-  for (const t of tools) assert.equal(t.annotations.readOnlyHint, !['download', 'submit_homework'].includes(t.name));
+  for (const t of tools) assert.equal(t.annotations.readOnlyHint, !['cancel_submission', 'download', 'submit_homework'].includes(t.name));
+  assert.equal(tools.find((t) => t.name === 'cancel_submission').annotations.openWorldHint, false);
   assert.equal(tools.find((t) => t.name === 'submit_homework').annotations.destructiveHint, true);
 });
 
@@ -286,4 +299,145 @@ test('文件名清理与 HTML 链接', () => {
   assert.ok(Buffer.byteLength(long) <= 200 && long.endsWith('长.pdf'));
   assert.equal(htmlToText('<!--  -->'), '');
   assert.equal(htmlToText('<a href="https://x.cn/a">资料</a><br>1 < 2'), '资料 (https://x.cn/a)\n1 < 2');
+});
+
+test('下载两个同名但内容不同的文件，同时落盘不覆盖', async () => {
+  const dest = join(dir, '并发下载');
+  const barrier = Promise.withResolvers();
+  let count = 0;
+  const helper = {
+    async download(url, send) {
+      const response = await send({ url, headers: {} });
+      if (++count === 2) barrier.resolve();
+      await barrier.promise;
+      return response;
+    },
+  };
+  const values = ['one', 'two'];
+  const files = await Promise.all(values.map((v) => downloadTo(helper, async (body) => new Response(body), v, dest, '课件.txt')));
+  assert.notEqual(files[0].path, files[1].path);
+  assert.deepEqual(await Promise.all(files.map((f) => readFile(f.path, 'utf8'))), values);
+  assert.deepEqual((await readdir(dest)).sort(), ['课件 (2).txt', '课件.txt']);
+});
+
+test('预览后改变个人或小组属性、截止时间、批改状态、旧附件 ID 都要求重看', async () => {
+  const { call } = await connect();
+  for (const change of [
+    () => { site.h1.completionType = 2; },
+    () => { site.h1.deadline = inHours(24); },
+    () => { site.h1.lateSubmissionDeadline = inHours(96); },
+    () => { site.h1.graded = true; },
+    () => { site.done.h1.fileId = 'replacement'; },
+  ]) {
+    site.h1 = { completionType: 1 };
+    site.done.h1 = { time: inHours(-1), file: '原文.pdf', fileId: 'old', size: '1K' };
+    const { confirm } = (await call('preview_submission', { id: 'h1', text: '新内容' })).data;
+    change();
+    assert.match((await call('submit_homework', { confirm })).text, /有变化.*重新预览/);
+  }
+  assert.equal(site.sent.length, 0);
+});
+
+test('正常提交跨过截止点进入补交期，即使截止字段没改也要重新预览', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: baseTime });
+  const { call } = await connect();
+  site.h1 = { deadline: inHours(1 / 60), lateSubmissionDeadline: inHours(5) };
+  const args = { id: 'h1', text: '答案' };
+  const { confirm, warnings } = (await call('preview_submission', args)).data;
+  assert.deepEqual(warnings, []);
+  t.mock.timers.tick(120_000);
+  assert.match((await call('submit_homework', { confirm })).text, /重新预览/);
+  assert.match((await call('preview_submission', args)).data.warnings.join(), /补交/);
+  assert.equal(site.sent.length, 0);
+});
+
+test('重交同名文件，旧 ID、错误大小、信息不足或正文空白变化都不报核验成功', async () => {
+  const { call } = await connect();
+  const file = join(dir, '报告.pdf');
+  await writeFile(file, Buffer.alloc(2048));
+  for (const [readBack, expected] of [
+    [{ fileId: 'old', size: '1K' }, false], [{ fileId: 'old' }, false],
+    [{ size: '1 KB' }, false], [{ size: '未知' }, false], [{ fileId: '' }, false],
+    [{ content: '<p>ab</p>' }, false], [{ size: '2.00 KB' }, true],
+  ]) {
+    site.readBack = readBack;
+    site.done.h1 = { time: inHours(-1), file: '报告.pdf', fileId: 'old', size: '1K' };
+    const { confirm } = (await call('preview_submission', { id: 'h1', file, text: 'a b' })).data;
+    const result = (await call('submit_homework', { confirm })).data;
+    assert.equal(result.accepted, true);
+    assert.equal(result.verified, expected);
+    if (!expected) assert.match(result.note, /尚未核实/);
+  }
+});
+
+test('确认码取消后、重新登录后或登录在检查中切换，都不能沿用', async () => {
+  const { call, store } = await connect();
+  const preview = async () => (await call('preview_submission', { id: 'h1', text: '答案' })).data.confirm;
+  const first = await preview();
+  assert.equal((await call('cancel_submission', { confirm: first })).data.discarded, true);
+  assert.match((await call('submit_homework', { confirm: first })).text, /已取消/);
+  const second = await preview();
+  store.data.login = { ...store.data.login, savedAt: 2 };
+  assert.match((await call('submit_homework', { confirm: second })).text, /重新预览/);
+  const third = await preview();
+  site.hold = () => { store.data.login = { ...store.data.login, savedAt: 3 }; };
+  assert.match((await call('submit_homework', { confirm: third })).text, /已更改/);
+  assert.equal(site.sent.length, 0);
+});
+
+test('临时记录到期自动删除，限制容量，已删除的计时器不影响同名新记录', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: baseTime });
+  const cache = new TemporaryStore(100, 2);
+  cache.set('a', 1);
+  cache.set('b', 2);
+  cache.set('c', 3);
+  assert.equal(cache.get('a'), undefined);
+  t.mock.timers.tick(50);
+  cache.set('c', 4);
+  t.mock.timers.tick(51);
+  assert.equal(cache.size, 1);
+  assert.equal(cache.get('c'), 4);
+  t.mock.timers.tick(50);
+  assert.equal(cache.size, 0);
+});
+
+test('部分课程返回认证错误，单类与多类查询都持久化阻断并停止后续请求', async () => {
+  site.authError = FailReason.UNEXPECTED_ID_RESPONSE;
+  for (const [name, args] of [['list_homework', {}], ['search', { query: '报告' }], ['list_updates', {}], ['get_schedule', {}]]) {
+    const { call, store } = await connect();
+    const r = await call(name, args);
+    assert.ok(r.isError && r.text.includes('30 分钟'), name);
+    assert.equal(store.data.login.blocked.reason, site.authError);
+    assert.ok(!site.readFiles);
+  }
+});
+
+test('提交后核验时认证失败，仍保留已接受结果，并记录登录被拒', async () => {
+  const { call, store } = await connect();
+  site.rejectReadBack = true;
+  const { confirm } = (await call('preview_submission', { id: 'h1', text: '答案' })).data;
+  const { data } = await call('submit_homework', { confirm });
+  assert.deepEqual([data.accepted, data.verified], [true, false]);
+  assert.equal(store.data.login.blocked.reason, FailReason.BAD_CREDENTIAL);
+  assert.equal(site.sent.length, 1);
+});
+
+test('复核过程中确认码过期、取消或重复使用时不会发出第二次请求', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: baseTime });
+  const { call } = await connect();
+  for (const action of ['取消', '过期']) {
+    const { confirm } = (await call('preview_submission', { id: 'h1', text: '模拟作答' })).data;
+    const ready = Promise.withResolvers();
+    const go = Promise.withResolvers();
+    site.hold = () => { ready.resolve(); return go.promise; };
+    const pending = call('submit_homework', { confirm });
+    await ready.promise;
+    site.hold = null;
+    assert.match((await call('submit_homework', { confirm })).text, /已用过/);
+    if (action === '取消') await call('cancel_submission', { confirm });
+    else t.mock.timers.tick(30 * 60_000);
+    go.resolve();
+    assert.match((await pending).text, /已取消或预览已过期/);
+  }
+  assert.equal(site.sent.length, 0);
 });

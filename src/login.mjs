@@ -26,6 +26,7 @@ export const isRoamingUrl = (url) => {
 /** 在 context 里走完登录，返回静默登录需要的全部信息 */
 export async function captureLogin(context, fingerPrint) {
   let captured = null;
+  let declined = false;
   let finish;
   const roamed = new Promise((resolve) => (finish = resolve));
 
@@ -33,6 +34,13 @@ export async function captureLogin(context, fingerPrint) {
     if (frame === page.mainFrame() && new URL(frame.url()).origin === ID_ORIGIN) captured = login;
   });
   await context.addInitScript(injectSSO, { fingerPrint, deviceName: deviceName() });
+  context.on('request', (request) => {
+    if (request.method() !== 'POST') return;
+    const url = new URL(request.url());
+    if (url.origin === ID_ORIGIN && url.pathname.endsWith('/b/doubleAuth/personal/saveFinger')) {
+      declined = new URLSearchParams(request.postData() ?? '').get('radioVal') === '否';
+    }
+  });
   await context.route(isRoamingUrl, async (route) => {
     // ticket 不在这里用掉：随后由程序自己登录一次，验证保存的信息确实能静默登录
     await route.abort();
@@ -56,6 +64,7 @@ export async function captureLogin(context, fingerPrint) {
   } finally {
     clearTimeout(timer);
   }
+  if (declined) throw new UserError('你选择了不信任本机，无法配置自动续期。本次登录信息没有保存。');
   if (!captured?.username || !captured.password) {
     throw new UserError('没有读到账号密码。请用“账号密码”方式登录，不要用扫码或无密码登录。');
   }
@@ -86,7 +95,8 @@ async function login() {
 
   · 请选“账号密码”方式登录，并完成二次认证。
   · 账号密码会存进系统凭据库，用于自动续期，不会写入文件，也不会发给 AI。
-  · 本机会登记为受信任设备，名为“${deviceName()}”，可随时在 id.tsinghua.edu.cn 删除。
+  · 自动续期需要信任本机。你可以拒绝，本次登录信息将不会保存。
+  · 同意后设备名为“${deviceName()}”，可随时在 id.tsinghua.edu.cn 删除。
 `);
 
   const browser = await launchBrowser();
@@ -109,17 +119,28 @@ async function login() {
     },
   });
   const user = await client.use((h) => h.getUserInfo());
-  keychainStore.saveLogin(memory.login);
-  if (memory.session) keychainStore.saveSession(memory.session);
+  keychainStore.locked(() => {
+    keychainStore.saveLogin(memory.login);
+    if (memory.session) keychainStore.saveSession(memory.session);
+  });
   console.log(`\n登录成功：${user.name}。现在可以直接向 AI 问网络学堂的事了。`);
+}
+
+export function logout(store, updates) {
+  return store.locked(() => {
+    try {
+      return store.clear();
+    } finally {
+      updates.clear();
+    }
+  });
 }
 
 /** 命令行入口，返回退出码 */
 export async function main(command) {
   try {
     if (command === 'logout') {
-      updatesFile().clear();
-      console.log(keychainStore.clear() ? '已删除本机保存的登录信息。' : '本机没有保存登录信息。');
+      console.log(logout(keychainStore, updatesFile()) ? '已删除本机保存的登录信息。' : '本机没有保存登录信息。');
       console.log(`如需一并取消受信任设备，请到 ${ID_ORIGIN} 删除“${deviceName()}”。`);
     } else if (command === 'setup') {
       if (keychainStore.loadLogin()) console.log('本机已经登录过，跳过登录。');

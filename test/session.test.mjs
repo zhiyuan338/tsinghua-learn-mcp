@@ -102,3 +102,49 @@ test('无法识别的页面 30 分钟后允许再试，成功后解除限制', a
   await createClient({ store }).use((h) => h.getUserInfo());
   assert.equal(store.data.login.blocked, undefined);
 });
+
+for (const [label, answer, expected] of [
+  ['再次遇到维护页面', '维护中', FailReason.UNEXPECTED_ID_RESPONSE],
+  ['密码被拒', FORM, FailReason.BAD_CREDENTIAL],
+  ['设备不再受信任', '二次认证', FailReason.DEVICE_NOT_TRUSTED],
+]) {
+  test(`临时冷却过期后${label}，再次阻断后续请求和新进程`, async () => {
+    const store = makeStore();
+    const old = Date.now() - 31 * 60_000;
+    store.data.login.blocked = { reason: FailReason.UNEXPECTED_ID_RESPONSE, at: old };
+    server.answer = answer;
+    const first = createClient({ store });
+    for (const client of [first, first, createClient({ store })]) {
+      await assert.rejects(client.use(twice), (e) => e.reason === expected);
+    }
+    assert.equal(server.logins, 1);
+    assert.equal(store.data.login.blocked.reason, expected);
+    assert.ok(store.data.login.blocked.at > old);
+  });
+}
+
+test('旧请求不会使用新账号登录，也不能写入新账号的本地记录', async () => {
+  const store = makeStore();
+  const client = createClient({ store });
+  await assert.rejects(client.use(async (h, _fetch, scope) => {
+    store.data.login = { ...store.data.login, username: 'another', savedAt: 2 };
+    assert.throws(() => scope.write(() => assert.fail('不该写入')), /已更改/);
+    await h.getUserInfo();
+  }), /已更改/);
+  assert.equal(server.logins, 0);
+  assert.equal(store.data.session, null);
+  await client.use(twice);
+  assert.equal(store.data.session.savedAt, 2);
+});
+
+test('请求完成前退出或重新登录，旧会话不会写回', async () => {
+  for (const logout of [true, false]) {
+    const store = makeStore();
+    await createClient({ store }).use(async (h) => {
+      await h.getUserInfo();
+      store.data.login = logout ? null : { ...store.data.login, savedAt: 2 };
+      store.data.session = null;
+    });
+    assert.equal(store.data.session, null);
+  }
+});

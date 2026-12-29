@@ -48,78 +48,105 @@ export const padCalendarHours = (fetch) => async (input, init) => {
   return fixed;
 };
 
-function checkBlocked({ blocked }) {
-  if (!blocked) return;
-  if (blocked.reason === FailReason.UNEXPECTED_ID_RESPONSE && Date.now() - blocked.at > UNEXPECTED_WAIT_MS) return;
-  throw { reason: blocked.reason };
+const shouldBlock = (e) => isRefusedLogin(e) || e?.reason === FailReason.UNEXPECTED_ID_RESPONSE;
+export const isLoginError = (e) => shouldBlock(e) || e?.reason === FailReason.NO_CREDENTIAL || e instanceof LoginChanged;
+class LoginChanged extends UserError {}
+
+function activeBlock(blocked) {
+  return blocked && (blocked.reason !== FailReason.UNEXPECTED_ID_RESPONSE || Date.now() - blocked.at < UNEXPECTED_WAIT_MS);
 }
 
+const accountOf = (login) => createHash('sha256').update(String(login.username)).digest('hex').slice(0, 16);
+const sameLogin = (login, identity) => !!login && login.savedAt === identity.savedAt && accountOf(login) === identity.account;
+
 export function createClient({ store, Helper = Learn2018Helper }) {
-  let current = null; // { savedAt, helper, jar, fetch, csrf }
+  let current = null;
+  const locked = store.locked ?? ((fn) => fn());
+
+  function requireCurrent(identity) {
+    const login = store.loadLogin();
+    if (!login) throw { reason: FailReason.NO_CREDENTIAL };
+    if (!sameLogin(login, identity)) throw new LoginChanged('登录账号或会话已更改，请重新发起操作。');
+    return login;
+  }
+
+  function noteBlocked(e, identity) {
+    if (!shouldBlock(e)) return;
+    locked(() => {
+      const login = store.loadLogin();
+      if (!sameLogin(login, identity)) return;
+      // 不延长仍有效的冷却。明确的拒绝优先于临时冷却，过期记录可被新失败替换。
+      if (activeBlock(login.blocked) && (!isRefusedLogin(e) || isRefusedLogin(login.blocked))) return;
+      store.saveLogin({ ...login, blocked: { reason: e.reason, at: Date.now() } });
+    });
+  }
 
   function connect() {
     const login = store.loadLogin();
-    if (!login) throw { reason: FailReason.NO_CREDENTIAL };
-    // 用户重新登录后 savedAt 会变，常驻的服务据此换用新凭据
-    if (current?.savedAt === login.savedAt) return current;
-
+    if (!login) {
+      current = null;
+      throw { reason: FailReason.NO_CREDENTIAL };
+    }
+    if (current && sameLogin(login, current.identity)) return current;
+    const identity = { savedAt: login.savedAt, account: accountOf(login) };
     const session = store.loadSession();
-    const reusable = session?.savedAt === login.savedAt ? session : null;
+    const reusable = session?.savedAt === identity.savedAt && (!session.account || session.account === identity.account) ? session : null;
     const config = cookieJarConfig(reusable ? CookieJar.deserializeSync(reusable.jar) : new CookieJar());
     const helper = new Helper({
       ...config,
       fetch: padCalendarHours(config.fetch),
       provider: () => {
-        const latest = store.loadLogin();
-        if (!latest) throw { reason: FailReason.NO_CREDENTIAL };
-        checkBlocked(latest);
+        const latest = requireCurrent(identity);
+        if (activeBlock(latest.blocked)) throw { reason: latest.blocked.reason };
         return latest;
       },
     });
     if (reusable) helper.setCSRFToken(reusable.csrf);
-    current = { savedAt: login.savedAt, helper, jar: config.cookieJar, fetch: config.fetch, csrf: reusable?.csrf ?? '' };
+    // 只暴露本次请求的账号摘要和操作。旧请求不能取用新账号的密码或写入其记录。
+    const scope = {
+      ...identity,
+      check: () => { requireCurrent(identity); },
+      write: (fn) => locked(() => {
+        requireCurrent(identity);
+        return fn();
+      }),
+      noteBlocked: (e) => noteBlocked(e, identity),
+    };
+    current = { identity, scope, helper, jar: config.cookieJar, fetch: config.fetch, csrf: reusable?.csrf ?? '' };
     return current;
-  }
-
-  function noteBlocked(e, savedAt) {
-    if (!isRefusedLogin(e) && e?.reason !== FailReason.UNEXPECTED_ID_RESPONSE) return;
-    const login = store.loadLogin();
-    // 记进钥匙串，这样新开的 Claude Code 会话也不会再拿同一个密码去试
-    if (login?.savedAt === savedAt && !login.blocked) {
-      store.saveLogin({ ...login, blocked: { reason: e.reason, at: Date.now() } });
-    }
   }
 
   function noteSession(connection) {
     const csrf = connection.helper.getCSRFToken();
     if (!csrf || csrf === connection.csrf) return;
-    connection.csrf = csrf;
-    try {
-      store.saveSession({ savedAt: connection.savedAt, csrf, jar: connection.jar.serializeSync() });
-    } catch {
-      // 存不下会话只会让新进程多登录一次，不该让已经成功的查询失败
-    }
-    const login = store.loadLogin();
-    if (login?.blocked && login.savedAt === connection.savedAt) {
-      const { blocked: _, ...rest } = login;
-      store.saveLogin(rest);
-    }
+    locked(() => {
+      const login = store.loadLogin();
+      if (!sameLogin(login, connection.identity) || activeBlock(login.blocked)) return;
+      if (login.blocked) {
+        const { blocked: _, ...rest } = login;
+        store.saveLogin(rest);
+      }
+      store.saveSession({ ...connection.identity, csrf, jar: connection.jar.serializeSync() });
+      connection.csrf = csrf;
+    });
   }
 
   return {
-    /** 区分本机不同账号的代号（学号的摘要） */
-    account: () => createHash('sha256').update(String(store.loadLogin()?.username)).digest('hex').slice(0, 16),
-    /** 用已登录的 helper 执行 fn(helper, fetch) */
     async use(fn) {
       const connection = connect();
+      let result;
       try {
-        const result = await fn(connection.helper, connection.fetch);
-        noteSession(connection);
-        return result;
+        result = await fn(connection.helper, connection.fetch, connection.scope);
       } catch (e) {
-        noteBlocked(e, connection.savedAt);
+        noteBlocked(e, connection.identity);
         throw e;
       }
+      try {
+        noteSession(connection);
+      } catch {
+        // 保存会话失败只影响复用，不能让一次已接受的提交变成失败。
+      }
+      return result;
     },
   };
 }

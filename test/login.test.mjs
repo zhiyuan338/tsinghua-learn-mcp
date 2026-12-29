@@ -9,14 +9,28 @@ const FORM = `<form id="theform" method="post" action="/do/off/ui/auth/login/che
 <input id="i_user" name="i_user"><input type="password" id="i_pass"><input type="hidden" id="sm2pass" name="i_pass">
 <input type="checkbox" name="singleLogin"><input type="hidden" name="fingerPrint" value="page"><input type="hidden" name="fingerGenPrint">
 <input type="hidden" name="fingerGenPrint3" value="g3"></form>
-<button onclick="i_user.value='2026000000';i_pass.value='fake$&pw';sm2pass.value='ENC';theform.fingerGenPrint.value='g1';theform.submit()">登录</button>`;
-const TRUST = `<script>const x=new XMLHttpRequest();x.open('POST','/b/doubleAuth/personal/saveFinger');
+<button onclick="i_user.value='mock-user';i_pass.value='fake$&pw';sm2pass.value='ENC';theform.fingerGenPrint.value='g1';theform.submit()">登录</button>`;
+const trustForm = (choice) => `<script>const x=new XMLHttpRequest();x.open('POST','/b/doubleAuth/personal/saveFinger');
 x.onload=()=>location.replace('https://learn.tsinghua.edu.cn/f/j_spring_security_thauth_roaming_entry?ticket=T');
-x.send('fingerprint=page&deviceName=page&radioVal=%E5%90%A6')</script>`;
+x.send('fingerprint=page&deviceName=page&radioVal=${encodeURIComponent(choice)}')</script>`;
 
-const launch = () => chromium.launch({ channel: 'chrome', headless: true }).catch(() => null);
+async function launch(start = () => chromium.launch({ channel: 'chrome', headless: true }), required = process.env.THU_LEARN_REQUIRE_CHROME === '1') {
+  try {
+    return await start();
+  } catch (error) {
+    if (!required && error.message.includes("Chromium distribution 'chrome' is not found")) return null;
+    throw error;
+  }
+}
 
-test('读到账号密码，指纹一致并登记为受信任设备，ticket 不外流', async (t) => {
+test('只在本地确认没有 Chrome 时允许跳过，启动失败和要求 Chrome 的任务必须报错', async () => {
+  const missing = async () => { throw new Error("Chromium distribution 'chrome' is not found"); };
+  assert.equal(await launch(missing, false), null);
+  await assert.rejects(launch(missing, true), /is not found/);
+  await assert.rejects(launch(async () => { throw new Error('启动失败'); }, false), /启动失败/);
+});
+
+for (const choice of ['是', '否']) test(`保留信任设备选择“${choice}”，仅在同意时配置续期，ticket 不外流`, async (t) => {
   const browser = await launch();
   if (!browser) return t.skip('没有 Chrome');
   t.after(() => browser.close());
@@ -28,19 +42,21 @@ test('读到账号密码，指纹一致并登记为受信任设备，ticket 不�
     const url = new URL(request.url());
     if (url.hostname === 'learn.tsinghua.edu.cn') learnHits++;
     if (request.method() === 'POST') posts[url.pathname] = new URLSearchParams(request.postData());
-    const body = url.href === SSO_LOGIN_URL ? FORM : url.pathname.endsWith('/login/check') ? TRUST : '{}';
+    const body = url.href === SSO_LOGIN_URL ? FORM : url.pathname.endsWith('/login/check') ? trustForm(choice) : '{}';
     return route.fulfill({ contentType: 'text/html; charset=utf-8', body });
   });
   context.on('page', (page) => page.once('load', () => page.click('button')));
 
-  const login = await captureLogin(context, 'a'.repeat(32));
-  assert.deepEqual(login, { username: '2026000000', password: 'fake$&pw', fingerPrint: 'a'.repeat(32), fingerGenPrint: 'g1', fingerGenPrint3: 'g3' });
+  const pending = captureLogin(context, 'a'.repeat(32));
+  if (choice === '否') await assert.rejects(pending, /不信任本机.*没有保存/);
+  else assert.deepEqual(await pending, { username: 'mock-user', password: 'fake$&pw', fingerPrint: 'a'.repeat(32), fingerGenPrint: 'g1', fingerGenPrint3: 'g3' });
   const check = posts['/do/off/ui/auth/login/check'];
   assert.equal(check.get('i_pass'), 'ENC');
   assert.equal(check.get('fingerPrint'), 'a'.repeat(32));
-  assert.equal(check.get('singleLogin'), 'on');
+  assert.equal(check.has('singleLogin'), false);
   const finger = posts['/b/doubleAuth/personal/saveFinger'];
-  assert.deepEqual([finger.get('fingerprint'), finger.get('radioVal')], ['a'.repeat(32), '是']);
+  assert.deepEqual([finger.get('fingerprint'), finger.get('radioVal')], [choice === '是' ? 'a'.repeat(32) : 'page', choice]);
+  if (choice === '否') assert.equal(finger.get('deviceName'), 'page');
   assert.ok(finger.get('deviceName').length <= 50);
   assert.equal(learnHits, 0);
 });
