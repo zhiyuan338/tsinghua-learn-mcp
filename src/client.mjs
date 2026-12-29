@@ -1,4 +1,5 @@
 // 包一层 learnX 的 @robertying/thu-learn-lib：取凭据、复用会话、失败后不反复发送密码。
+import { createHash } from 'node:crypto';
 import { FailReason, isRefusedLogin, Learn2018Helper } from '@robertying/thu-learn-lib';
 import { CookieJar, cookieJarConfig } from '@robertying/thu-learn-lib/cookies';
 
@@ -34,6 +35,19 @@ export function explain(e) {
   }
 }
 
+/**
+ * 教务日历把上午 9 点写成 "9:00"，底层库 9.3.4 只认 "09:00"，会丢掉开始时间。这里补上前面的 0。
+ * 已提交修复：https://github.com/robertying/thu-learn-lib/pull/91 。底层库更新后这段不起作用，可以删除。
+ */
+export const padCalendarHours = (fetch) => async (input, init) => {
+  const res = await fetch(input, init);
+  if (!res.ok || !String(input?.url ?? input).includes('jxmh_out.do')) return res;
+  const text = await res.text();
+  const fixed = new Response(text.replace(/"(kssj|jssj)"(\s*:\s*)"(\d:\d\d)"/g, '"$1"$2"0$3"'), { status: res.status, headers: res.headers });
+  Object.defineProperty(fixed, 'url', { value: res.url });
+  return fixed;
+};
+
 function checkBlocked({ blocked }) {
   if (!blocked) return;
   if (blocked.reason === FailReason.UNEXPECTED_ID_RESPONSE && Date.now() - blocked.at > UNEXPECTED_WAIT_MS) return;
@@ -54,6 +68,7 @@ export function createClient({ store, Helper = Learn2018Helper }) {
     const config = cookieJarConfig(reusable ? CookieJar.deserializeSync(reusable.jar) : new CookieJar());
     const helper = new Helper({
       ...config,
+      fetch: padCalendarHours(config.fetch),
       provider: () => {
         const latest = store.loadLogin();
         if (!latest) throw { reason: FailReason.NO_CREDENTIAL };
@@ -92,6 +107,8 @@ export function createClient({ store, Helper = Learn2018Helper }) {
   }
 
   return {
+    /** 区分本机不同账号的代号（学号的摘要） */
+    account: () => createHash('sha256').update(String(store.loadLogin()?.username)).digest('hex').slice(0, 16),
     /** 用已登录的 helper 执行 fn(helper, fetch) */
     async use(fn) {
       const connection = connect();

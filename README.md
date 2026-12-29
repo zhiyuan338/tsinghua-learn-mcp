@@ -1,6 +1,6 @@
 # tsinghua-learn-mcp
 
-让 Claude Code、Codex 等 AI 读取清华大学[网络学堂](https://learn.tsinghua.edu.cn)：课程、作业、公告、课件、课表和考试，也能在你确认后交作业。
+让 Claude Code、Codex 等 AI 读取清华大学[网络学堂](https://learn.tsinghua.edu.cn)：课程、作业、公告、课件和日程，查找新变化，也能在你确认后交作业。
 
 An unofficial MCP server for Tsinghua University Web Learning.
 
@@ -28,7 +28,7 @@ tsinghua-learn-mcp setup
 |---|---|
 | `tsinghua-learn-mcp setup` | 登录并注册到 AI 客户端 |
 | `tsinghua-learn-mcp login` | 重新登录，例如改了密码之后 |
-| `tsinghua-learn-mcp logout` | 删除本机保存的登录信息 |
+| `tsinghua-learn-mcp logout` | 删除本机保存的登录信息和对比记录 |
 | `tsinghua-learn-mcp update` | 更新到最新版 |
 
 ## 工具
@@ -42,9 +42,13 @@ tsinghua-learn-mcp setup
 | `list_notices`、`get_notice` | 公告列表和全文 |
 | `list_files` | 课件列表 |
 | `download` | 下载课件和附件，默认存到 `~/Downloads/网络学堂` |
-| `get_schedule` | 课表和考试安排 |
+| `get_schedule` | 日程：按天列出上课、考试和没交的作业，默认查今天起 7 天。只查看，不写入系统日历 |
+| `list_updates` | 和上次检查相比的新变化：新公告、新课件、新作业、截止时间变更、批改结果 |
+| `search` | 按关键词搜索公告、作业和课件 |
 
 下载课件或公告附件会把它们标为已读。
+
+`list_updates` 只在被问到时检查，不会主动推送；第一次使用只建立记录。只写在公告里的考试时间不会出现在日程中，可以用 `search` 查找。
 
 ### 交作业
 
@@ -62,6 +66,7 @@ tsinghua-learn-mcp setup
 - 密码加密后只发往 `id.tsinghua.edu.cn`。程序另外只访问网络学堂、教务日历，校外查课表时经过 WebVPN；检查更新时访问 GitHub。
 - 本机会登记为受信任设备，占用一个名额，可在 [id.tsinghua.edu.cn](https://id.tsinghua.edu.cn) 删除。
 - 密码被拒绝，或设备不再受信任时，不会自动重试，以免账号被锁。
+- `list_updates` 会在本机存一份对比记录，只有编号、时间和摘要，不含标题、正文和成绩。`logout` 会一并删除。
 - AI 读到的课程内容会发送给对应的模型厂商。
 
 ## 学校改版了怎么办

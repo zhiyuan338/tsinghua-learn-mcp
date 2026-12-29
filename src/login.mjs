@@ -9,6 +9,7 @@ import { createClient, explain, UserError } from './client.mjs';
 import { register } from './setup.mjs';
 import { injectSSO } from './sso-inject.mjs';
 import { keychainStore } from './store.mjs';
+import { updatesFile } from './updates.mjs';
 
 const ID_ORIGIN = 'https://id.tsinghua.edu.cn';
 const LEARN_ORIGIN = 'https://learn.tsinghua.edu.cn';
@@ -117,6 +118,7 @@ async function login() {
 export async function main(command) {
   try {
     if (command === 'logout') {
+      updatesFile().clear();
       console.log(keychainStore.clear() ? '已删除本机保存的登录信息。' : '本机没有保存登录信息。');
       console.log(`如需一并取消受信任设备，请到 ${ID_ORIGIN} 删除“${deviceName()}”。`);
     } else if (command === 'setup') {

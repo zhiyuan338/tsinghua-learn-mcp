@@ -8,6 +8,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { FailReason, Learn2018Helper, sendDownload } from '@robertying/thu-learn-lib';
 import { createClient } from '../src/client.mjs';
 import { createServer, htmlToText, safeName } from '../src/server.mjs';
+import { updatesFile } from '../src/updates.mjs';
 
 const inHours = (h) => new Date(Date.now() + h * 3_600_000).toISOString();
 const hw = (id, title, hours, extra = {}) => ({ id, title, deadline: inHours(hours), submitted: false, graded: false, submissionType: 2, ...extra });
@@ -67,7 +68,7 @@ class FakeHelper {
     return id === 'c1' ? [{ id: 'n1', title: '停课', content: '<p>下周<b>停课</b></p>', hasRead: false, publishTime: inHours(-1), publisher: '甲' }] : [];
   }
   async getFileList() { return []; }
-  async getCalendar(start, end, { graduate }) { return { events: graduate ? [{ courseName: '讨论班' }] : [], failedRanges: [] }; }
+  async getCalendar(start, end, { graduate }) { return { events: graduate ? [{ courseName: '讨论班', start: '2026-12-30T09:50:00+08:00', end: '2026-12-30T11:25:00+08:00' }] : [], failedRanges: [] }; }
   download(url, transport) { return sendDownload(transport, { url: 'data:text/plain,hello', headers: {} }); }
 }
 
@@ -85,7 +86,7 @@ const memoryStore = () => {
 async function connect(store = memoryStore(), latest = async () => null) {
   const [a, b] = InMemoryTransport.createLinkedPair();
   const mcp = new Client({ name: 'test', version: '0' });
-  await Promise.all([createServer(createClient({ store, Helper: FakeHelper }), { latest }).connect(a), mcp.connect(b)]);
+  await Promise.all([createServer(createClient({ store, Helper: FakeHelper }), { latest, updates: updatesFile(join(dir, 'state')) }).connect(a), mcp.connect(b)]);
   const call = async (name, args = {}) => {
     const r = await mcp.callTool({ name, arguments: args });
     const text = r.content[0].text;
@@ -111,7 +112,7 @@ test('除下载和交作业外都是只读工具', async () => {
   const { mcp } = await connect();
   const { tools } = await mcp.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), ['download', 'get_homework', 'get_notice', 'get_schedule', 'learn_status',
-    'list_courses', 'list_files', 'list_homework', 'list_notices', 'list_semesters', 'preview_submission', 'submit_homework']);
+    'list_courses', 'list_files', 'list_homework', 'list_notices', 'list_semesters', 'list_updates', 'preview_submission', 'search', 'submit_homework']);
   for (const t of tools) assert.equal(t.annotations.readOnlyHint, !['download', 'submit_homework'].includes(t.name));
   assert.equal(tools.find((t) => t.name === 'submit_homework').annotations.destructiveHint, true);
 });
@@ -227,7 +228,8 @@ test('交作业：预览要求先在对话里问用户；出错时说明是否�
 test('课表省略身份时先查本科再查研究生', async () => {
   const { call } = await connect();
   const { data } = await call('get_schedule', { start: '2026-12-28', end: '2027-01-03' });
-  assert.equal(data.events[0].courseName, '讨论班');
+  const day = data.days.find((d) => d.date === '2026-12-30');
+  assert.deepEqual([day.weekday, day.classes[0].time, day.classes[0].name], ['周三', '09:50-11:25', '讨论班']);
 });
 
 test('会话跨进程复用，用户重新登录后换用新凭据', async () => {
